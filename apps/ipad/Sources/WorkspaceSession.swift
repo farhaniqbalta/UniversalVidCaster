@@ -41,6 +41,7 @@ struct WorkspaceHostState {
     func setVolume(_ volume: Double)
     func setMuted(_ muted: Bool)
     @discardableResult func disconnect() -> Bool
+    func relaunch(then: @escaping () -> Void) -> Bool
     func stopForEnding() async -> Bool
     func foreground()
     func background()
@@ -68,6 +69,9 @@ struct WorkspaceHostState {
     @Published private(set) var submittedSubtitleLanguage: String?
     @Published private(set) var loadSubmitted = false
     @Published private(set) var endResult: String?
+    // Last loaded input and TV position, so playback can resume after the TV drops it (e.g. remote Home).
+    @Published private(set) var resumePosition = 0.0
+    private var submittedDraft: PlaybackDraft?
     // Presentation observes successful imports without observing private URLs.
     @Published private(set) var successfulImportRevision: UInt = 0
     private let castClient: any WorkspaceCastClient
@@ -92,6 +96,7 @@ struct WorkspaceHostState {
 
     private func refresh() {
         cast = castClient.workspaceState; host = hostClient.workspaceState
+        if cast.hasMedia { resumePosition = cast.position }
     }
 
     @discardableResult func validateDraft() -> Bool {
@@ -102,9 +107,33 @@ struct WorkspaceHostState {
     func load() async {
         refresh()
         guard !working, isActive, cast.connected, validateDraft() else { return }
-        let snapshot = draft
+        await load(draft)
+    }
+
+    @Published private(set) var reopening = false
+    var hasResumable: Bool { submittedDraft != nil }
+    var canResume: Bool { hasResumable && isActive && cast.connected && !working && !reopening }
+    /// TV Home can hide the receiver while it still reports media, so always relaunch
+    /// the receiver app (bringing it to the front), then reload at the last TV position.
+    func resumeOnTV() {
+        refresh()
+        guard canResume, var snapshot = submittedDraft else { return }
+        snapshot.start = String(Int(resumePosition))
+        reopening = true
+        let requested = castClient.relaunch { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.reopening = false; self.refresh()
+                await self.load(snapshot)
+            }
+        }
+        if !requested { reopening = false; error = "Could not reopen the TV app. Disconnect, reconnect with the Cast icon, then try again." }
+        refresh()
+    }
+
+    private func load(_ snapshot: PlaybackDraft) async {
         let input: MediaInput
-        do { input = try snapshot.validated() } catch { return }
+        do { input = try snapshot.validated() } catch { self.error = (error as? InputError)?.message ?? "Check your video input."; return }
         preparing = true; endResult = nil
         defer { preparing = false; refresh() }
         do {
@@ -114,6 +143,7 @@ struct WorkspaceHostState {
             submittedTitle = snapshot.title.isEmpty ? "Untitled video" : snapshot.title
             submittedSubtitleLanguage = snapshot.includeSubtitle ? snapshot.language : nil
             loadSubmitted = true
+            submittedDraft = snapshot; resumePosition = input.startSeconds
             castClient.load(url: target.absoluteString, mime: input.mime, start: String(input.startSeconds), title: submittedTitle,
                             live: snapshot.prepareOnIPad ? false : snapshot.live, hlsFMP4: snapshot.prepareOnIPad || snapshot.fmp4,
                             subtitleURL: snapshot.includeSubtitle ? snapshot.subtitleURL : "", subtitleLanguage: snapshot.language)
@@ -163,12 +193,12 @@ struct WorkspaceHostState {
         let requested = wasConnected ? castClient.disconnect() : false
         endResult = "TV Stop: \(stopped ? "acknowledged" : "not confirmed"). iPad sharing: cleared. Disconnect: \(requested ? "requested; awaiting session confirmation" : wasConnected ? "could not be requested" : "already disconnected")."
         error = stopped && (!wasConnected || requested) ? nil : "Some TV actions were not confirmed. Check the TV and connection status."
-        loadSubmitted = false
+        loadSubmitted = false; submittedDraft = nil
     }
     func setActive(_ active: Bool) {
         isActive = active
         hostClient.phaseChanged(active: active)
-        if active { castClient.foreground() } else { castClient.background() }
+        if active { castClient.foreground() } else { castClient.background(); reopening = false }
         refresh()
     }
     func useFlowerPreset() {

@@ -23,6 +23,8 @@ final class CastService: NSObject, ObservableObject, @preconcurrency GCKSessionM
     @Published var logs: [String] = []
     @Published var mediaTitle = ""
     private var pendingOutcome: ((Bool) -> Void)?
+    private var relaunchDevice: GCKDevice?
+    private var onRelaunched: (() -> Void)?
     private var active = true
     private var client: GCKRemoteMediaClient?
     private var pending: GCKRequest?
@@ -157,6 +159,16 @@ final class CastService: NSObject, ObservableObject, @preconcurrency GCKSessionM
         return requested
     }
 
+    /// Stops the receiver app and starts it again on the same TV, so a receiver hidden
+    /// by the TV's Home button comes back to the front. `then` runs once reconnected.
+    func relaunch(then: @escaping () -> Void) -> Bool {
+        guard !busy, connected, let device = manager.currentCastSession?.device,
+              manager.endSessionAndStopCasting(true) else { return false }
+        relaunchDevice = device; onRelaunched = then
+        message = "Reopening on \(device.friendlyName ?? "TV")…"
+        return true
+    }
+
     func stopForEnding() async -> Bool {
         guard !busy, connected, let client else { return false }
         if !hasMedia { return playback == "IDLE" && lastStatusAt != nil }
@@ -233,15 +245,21 @@ final class CastService: NSObject, ObservableObject, @preconcurrency GCKSessionM
     }
     func sessionManager(_ sessionManager: GCKSessionManager, didStart session: GCKCastSession) {
         attach(session); finish("Cast session connected; media playback not yet established.")
+        let then = onRelaunched; onRelaunched = nil; then?()
     }
     func sessionManager(_ sessionManager: GCKSessionManager, didResumeSession session: GCKSession) {
         attach(sessionManager.currentCastSession); finish("Session resumed; awaiting receiver status.")
     }
     func sessionManager(_ sessionManager: GCKSessionManager, didEnd session: GCKSession, withError error: Error?) {
         attach(nil); finish(error == nil ? "Disconnected." : "Session ended with error (\((error! as NSError).code)).")
+        if let device = relaunchDevice {
+            relaunchDevice = nil
+            if !manager.startSession(with: device) { onRelaunched = nil; message = "Could not reopen the TV app. Reconnect with the Cast icon." }
+        }
     }
     func sessionManager(_ sessionManager: GCKSessionManager, didFailToStart session: GCKSession, withError error: Error) {
         attach(nil); finish("Connection failed (\((error as NSError).code)). Check local-network permission and device availability.")
+        onRelaunched = nil
     }
     func sessionManager(_ sessionManager: GCKSessionManager, didSuspend session: GCKSession, with reason: GCKConnectionSuspendReason) {
         attach(nil); finish("Session suspended (\(reason.rawValue)); reconnect or wait for resumption.")

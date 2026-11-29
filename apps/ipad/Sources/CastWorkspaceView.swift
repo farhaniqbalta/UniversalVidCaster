@@ -46,7 +46,7 @@ struct CastWorkspaceView: View {
                         }.padding(.horizontal, 20)
                     } else {
                         setup.safeAreaInset(edge: .bottom) {
-                            if cast.hasMedia {
+                            if sessionExists {
                                 HStack(spacing: 8) {
                                     Button { showPlayer = true } label: {
                                         HStack {

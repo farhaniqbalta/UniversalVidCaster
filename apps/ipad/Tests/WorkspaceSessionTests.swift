@@ -7,6 +7,7 @@ import Combine
     let changes = PassthroughSubject<Void, Never>()
     var workspaceChanges: AnyPublisher<Void, Never> { changes.eraseToAnyPublisher() }
     var loads: [(url: String, mime: String, subtitle: String, fmp4: Bool)] = []
+    var starts: [String] = []
     var rates: [Double] = []
     var volumes: [Double] = []
     var mutes: [Bool] = []
@@ -15,7 +16,7 @@ import Combine
     var stopResult = false
     var disconnectResult = true
     func load(url: String, mime: String, start: String, title: String, live: Bool, hlsFMP4: Bool, subtitleURL: String, subtitleLanguage: String) {
-        loads.append((url, mime, subtitleURL, hlsFMP4))
+        loads.append((url, mime, subtitleURL, hlsFMP4)); starts.append(start)
     }
     func control(_ action: String) { actions.append(action) }
     func setPlaybackRate(_ rate: Double) { rates.append(rate) }
@@ -23,6 +24,7 @@ import Combine
     func setMuted(_ muted: Bool) { mutes.append(muted) }
     func seek(_ text: String) { seeks.append(Double(text)!) }
     func disconnect() -> Bool { actions.append("disconnect"); return disconnectResult }
+    func relaunch(then: @escaping () -> Void) -> Bool { actions.append("relaunch"); then(); return true }
     func stopForEnding() async -> Bool { actions.append("stop"); return stopResult }
     func foreground() { actions.append("foreground"); workspaceState.lastStatusAt = nil; workspaceState.playback = "UNKNOWN" }
     func background() { actions.append("background"); workspaceState.lastStatusAt = nil; workspaceState.playback = "UNKNOWN" }
@@ -51,6 +53,25 @@ import Combine
 }
 
 final class WorkspaceSessionTests: XCTestCase {
+    @MainActor func testResumeReloadsLastVideoAtLastTVPositionAfterTVDropsIt() async {
+        let cast = FakeCastClient()
+        let session = WorkspaceSession(cast: cast, host: FakeHostClient())
+        session.draft.url = "https://media.test/video.mp4"
+        await session.load()
+        XCTAssertEqual(cast.loads.count, 1); XCTAssertTrue(session.hasResumable)
+        cast.workspaceState.hasMedia = true; cast.workspaceState.position = 83.6
+        cast.changes.send(); await Task.yield(); try? await Task.sleep(nanoseconds: 50_000_000)
+        // TV remote Home: receiver may still report media while hidden.
+        session.draft.url = "https://media.test/other.mp4" // edits to the draft must not change what resumes
+        session.resumeOnTV()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(cast.actions.last, "relaunch")
+        XCTAssertEqual(cast.loads.map(\.url), ["https://media.test/video.mp4", "https://media.test/video.mp4"])
+        XCTAssertEqual(cast.starts.last, "83.0")
+        await session.endCasting()
+        XCTAssertFalse(session.hasResumable)
+    }
+
     @MainActor func testRepeatedSafariImportSignalsOnlySuccessfulDraftUpdatesWhileDisconnected() {
         let cast = FakeCastClient(); cast.workspaceState.connected = false
         let host = FakeHostClient()
