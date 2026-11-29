@@ -54,6 +54,16 @@ extension CastWorkspaceView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(playerTitle).font(.title.bold()).lineLimit(3)
                     Text(cast.device).foregroundStyle(VC.Palette.textSecondary)
+                    if session.hasResumable {
+                        HStack {
+                            Button(session.reopening ? "Reopening on TV…" : "Reopen on TV at \(Format.time(session.resumePosition))", systemImage: "play.tv") {
+                                session.resumeOnTV()
+                            }.buttonStyle(VCPrimaryButtonStyle()).disabled(!session.canResume)
+                            if !cast.connected { devicePicker.frame(width: 48, height: 48).accessibilityLabel("Reconnect Cast TV") }
+                        }
+                        Text(cast.connected ? "TV went to its home screen? This reopens the video where it left off." : "Reconnect with the Cast icon, then reopen.")
+                            .font(.footnote).foregroundStyle(VC.Palette.textSecondary)
+                    }
                     if let language = submittedSubtitleLanguage {
                         Label("Subtitle configured · \(language)", systemImage: "captions.bubble").font(.subheadline)
                         Text("Track requested on load. Check captions and timing on your TV.").font(.footnote).foregroundStyle(VC.Palette.textSecondary)
